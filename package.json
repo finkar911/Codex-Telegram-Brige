@@ -1,0 +1,17 @@
+{
+  "name": "codex-telegram-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Telegram sidecar for Codex sessions",
+  "license": "MIT",
+  "author": "finkar911",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node bridge.js",
+    "check": "node bridge.js --check",
+    "test": "node --test"
+  }
+}
