@@ -1687,3 +1687,16 @@ test("permission callback replies once and removes the keyboard", async () => {
   assert.equal(bot.permissionTokens.size, 0);
   assert.equal(tg.edits.length, 1);
 });
+
+test("queue command targets the selected thread only after unlock", async () => {
+  const { bot, oc, auth } = setup({ pin: "1234" });
+  bot.activeSessionID = "ses_1";
+  const queued = [];
+  oc.queue = async (...args) => queued.push(args);
+  await bot.handleUpdate(ownerMessage("/queue test"));
+  assert.equal(queued.length, 0);
+  auth.unlock("1234");
+  await bot.handleUpdate(ownerMessage("/queue test"));
+  assert.deepEqual(queued, [["ses_1", "test"]]);
+  assert.equal(oc.promptCalls.length, 0);
+});

@@ -7,6 +7,7 @@ import {
   saveState,
   validateForRun,
 } from "./lib/config.js";
+import { credentials, listen } from "./desktop/ipc.mjs";
 import { CodexClient } from "./lib/codex.js";
 import { TelegramClient } from "./lib/telegram.js";
 import { Bot } from "./lib/bot.js";
@@ -192,6 +193,13 @@ CODEX_BIN, CODEX_PROXY, CODEX_WATCH.`);
   }
 
   const controller = new AbortController();
+  try {
+    await listen(credentials(), (request, signal) => bot.desktop.handle(request, signal), controller.signal);
+    log.info("Desktop IPC ready");
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    log.warn("Desktop integration is not installed");
+  }
   let stopping = false;
   const shutdown = () => {
     if (stopping) return;

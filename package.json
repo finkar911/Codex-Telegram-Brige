@@ -12,6 +12,7 @@
   "scripts": {
     "start": "node bridge.js",
     "check": "node bridge.js --check",
-    "test": "node --test"
+    "test": "node --test",
+    "smoke": "node scripts/smoke.js"
   }
 }
