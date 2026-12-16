@@ -38,7 +38,7 @@ test("writer conflict never starts another turn or silently queues a duplicate",
     if (method === "thread/resume") throw new Error("already has an active writer");
     return { data: [] };
   });
-  await assert.rejects(client.prompt("desktop", "hello"), { code: "BUSY" });
+  await assert.rejects(client.prompt("desktop", "hello"), { code: "WRITER_LOCKED" });
   assert.deepEqual(calls, ["thread/turns/list", "thread/resume"]);
 });
 
@@ -85,4 +85,96 @@ test("approval choices respect server restrictions and session boundaries", asyn
   assert.throws(() => client.replyPermission("t", id, "always"));
   client.replyPermission("t", id, "reject");
   assert.deepEqual(replies, [{ id: "req", result: { decision: "cancel" } }]);
+});
+
+test("Codex turns and queued recordings use native audio input without storing a document", async () => {
+  const requests = [];
+  const { client } = setup(async (method, p) => {
+    if (method === "thread/start") return { thread: { id: "s", cwd: "C:/demo" } };
+    if (method === "turn/start" || method === "thread/queue/add") requests.push(p.input);
+    return { turn: { id: "turn", status: "inProgress" }, queuedSubmission: {} };
+  });
+  const url = "data:audio/ogg;base64,T2dnUw==";
+  const files = [{ kind: "audio", uri: url }];
+  await client.createSession({ directory: "C:/demo", title: "Test" });
+  await client.prompt("s", "listen", files);
+  await client.queue("s", "listen", files);
+  assert.equal(requests.length, 2);
+  for (const input of requests) assert.deepEqual(input, [
+    { type: "text", text: "listen", text_elements: [] },
+    { type: "audio", url },
+  ]);
+});
+
+test("text-only models receive an intact local file and readable speech instead of native audio", async () => {
+  const { mkdtemp, readFile } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const dir = await mkdtemp(join(tmpdir(), "ctb-audio-"));
+  const { client } = setup(async (method, params) => {
+    assert.equal(method, "thread/queue/add");
+    assert.equal(params.input.length, 1);
+    const [item] = params.input;
+    assert.equal(item.type, "text");
+    assert.match(item.text, /Проверь код/);
+    const path = item.text.match(/Attached local file: (.+)/)[1];
+    assert.match(path, /upload-memo\.ogg$/);
+    assert.equal((await readFile(path)).toString(), "OggS");
+    return { queuedSubmission: {} };
+  });
+  client.config.stateFile = join(dir, "state.json");
+  await client.queue("s", "Voice request", [{
+    kind: "file", uri: "data:audio/ogg;base64,T2dnUw==", name: "memo.ogg", transcript: "Проверь код",
+  }]);
+});
+
+test("stale running status is refreshed before resuming a completed Desktop thread", async () => {
+  const calls = [];
+  const { client } = setup(async method => {
+    calls.push(method);
+    if (method === "thread/turns/list") return { data: [{ id: "old", status: "completed", completedAt: 2, startedAt: 1 }] };
+    if (method === "thread/resume") return { thread: { status: { type: "idle" } } };
+    if (method === "turn/start") return { turn: { id: "new", startedAt: 3, status: "inProgress" } };
+    throw new Error(method);
+  });
+  client.observe("desktop", { id: "old", startedAt: 1, status: "interrupted", completedAt: null }, true);
+  await client.prompt("desktop", "test");
+  assert.deepEqual(calls, ["thread/turns/list", "thread/resume", "turn/start"]);
+  assert.equal(client.last.get("desktop").id, "new");
+});
+
+test("Desktop detects appended turns with frozen timestamps and periodically rechecks unchanged files", async () => {
+  const { mkdtemp, writeFile, appendFile, utimes } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const dir = await mkdtemp(join(tmpdir(), "ctb-scan-"));
+  const path = join(dir, "rollout.jsonl");
+  const thread = { id: "desktop", originator: "Codex Desktop", path, updatedAt: 123 };
+  await writeFile(path, "initial\n");
+  await utimes(path, 123, 123);
+  let turn = { id: "a", startedAt: 123, completedAt: 125, status: "completed" };
+  let reads = 0;
+  const { client, events } = setup(async method => {
+    if (method === "thread/list") return { data: [thread] };
+    reads++;
+    return { data: [turn] };
+  });
+  await client.scan();
+  await client.scan();
+  assert.equal(reads, 1);
+  turn = { ...turn, id: "b", startedAt: 140, completedAt: 205 };
+  await appendFile(path, "finished\n");
+  await utimes(path, 123, 123);
+  await client.scan();
+  await client.scan();
+  await client.events;
+  assert.equal(reads, 2);
+  assert.equal(events.at(-1).data.durationMs, 65000);
+  turn = { ...turn, id: "c", startedAt: 220, completedAt: 222 };
+  client.last.get(thread.id).checkedAt -= 31000;
+  await client.scan();
+  client.last.get(thread.id).checkedAt -= 31000;
+  await client.scan();
+  await client.events;
+  assert.deepEqual(events.filter(e => e.type === "session.execution.succeeded").map(e => e.data.turnId), ["b", "c"]);
 });

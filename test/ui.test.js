@@ -73,7 +73,8 @@ test("default UI messages are English", () => {
     summary: "Done.",
   });
   assert.match(done, /Task completed/);
-  assert.match(done, /Outcome: succeeded/);
+  assert.match(done, /Demo › Fix bugs/);
+  assert.doesNotMatch(done, /Outcome:|succeeded|Summary:/);
 });
 
 test("projectLabel prefers alias, then name, then path", () => {
@@ -309,7 +310,7 @@ test("completion waits for subagents before reporting success", () => {
     lang: "ru",
   });
   assert.match(text, /Сессия ждёт субагентов/);
-  assert.match(text, /Итог: waiting sub agents \(2\)/);
+  assert.match(text, /Сессия ждёт субагентов \(2\)/);
   assert.doesNotMatch(text, /Задача завершена/);
 });
 
@@ -839,4 +840,29 @@ test("format helpers are stable", () => {
   assert.equal(formatAnswerValue(["a", "b"], "ru"), "a, b");
   assert.equal(formatAnswerValue(true, "ru"), "Да");
   assert.equal(formatAnswerValue(true, "en"), "Yes");
+});
+
+test("comparison table becomes a readable mobile summary without redundant status labels", () => {
+  const text = completionMessage({
+    project: "АТ анализ", session: "Тест <заказа>", lang: "ru", attached: false,
+    summary: [
+      "Заказ **№ 123** сохранён.", "",
+      "| Расчёт | Стоимость |", "|---|---:|",
+      "| До изменения | 160 383,78 ₽ |",
+      "| После перерасчёта | **54 530,49 ₽** |",
+      "| Экономия | 105 853,29 ₽ |",
+    ].join("\n"),
+  });
+  assert.match(text, /<i>АТ анализ › Тест &lt;заказа&gt;<\/i>\n\nЗаказ <b>№ 123<\/b>/);
+  assert.match(text, /<b>Расчёт · Стоимость<\/b>\nДо изменения — 160 383,78 ₽/);
+  assert.match(text, /После перерасчёта — <b>54 530,49 ₽<\/b>\nЭкономия — 105 853,29 ₽/);
+  assert.doesNotMatch(text, /\||succeeded|Резюме:/);
+});
+
+test("wide tables keep labels on mobile while Markdown code stays literal", () => {
+  const summary = "Item | Qty | Cost\n---|---|---\nA | 2 | 10\nB | 1 | 5";
+  const plain = completionMessage({ summary, format: "plain", attached: false });
+  assert.match(plain, /Item — A\n  Qty — 2\n  Cost — 10\n\nItem — B/);
+  assert.ok(completionMessage({ summary, format: "code" }).includes(summary));
+  assert.ok(completionMessage({ summary: "```\n" + summary + "\n```" }).includes(summary));
 });

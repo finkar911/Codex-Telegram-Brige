@@ -21,3 +21,6 @@ Thumbs.db
 .vscode/
 .idea/
 telegram.env
+
+# Local offline speech recognizer and weights
+.voice/

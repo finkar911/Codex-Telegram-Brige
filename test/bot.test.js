@@ -670,7 +670,7 @@ test("completion event sends the latest assistant text and stats", async () => {
   assert.equal(log.errors.length, 0);
   const message = tg.messages[0];
   assert.match(message.text, /Задача завершена/);
-  assert.match(message.text, /Итог: succeeded/);
+  assert.doesNotMatch(message.text, /Итог:|succeeded|Резюме:/);
   assert.match(message.text, /Done\. Changed 3 files\./);
   assert.match(message.text, /1\.2k токенов/);
   assert.match(message.text, /\$0\.0034/);
@@ -844,7 +844,7 @@ test("completion waits for active subagents instead of reporting success", async
 
   const message = tg.messages[0];
   assert.match(message.text, /Сессия ждёт субагентов/);
-  assert.match(message.text, /Итог: waiting sub agents/);
+  assert.doesNotMatch(message.text, /waiting sub agents/);
   assert.doesNotMatch(message.text, /Задача завершена/);
 });
 
@@ -1464,7 +1464,7 @@ test("subagent-waiting notifications have their own switch", async () => {
 
   assert.equal(tg.messages.length, 1);
   assert.match(tg.messages[0].text, /Task completed/);
-  assert.match(tg.messages[0].text, /Outcome: succeeded/);
+  assert.doesNotMatch(tg.messages[0].text, /Outcome: succeeded/);
 });
 
 test("disabled question notifications remain as session status", async () => {
@@ -1699,4 +1699,121 @@ test("queue command targets the selected thread only after unlock", async () => 
   await bot.handleUpdate(ownerMessage("/queue test"));
   assert.deepEqual(queued, [["ses_1", "test"]]);
   assert.equal(oc.promptCalls.length, 0);
+});
+
+function ownerRecording(recording = "voice", caption = "") {
+  const update = ownerMessage("");
+  update.message[recording] = { file_id: "recording", file_size: 4, duration: 1 };
+  if (recording === "audio") Object.assign(update.message.audio, { mime_type: "audio/mpeg", file_name: "test.mp3" });
+  if (caption) update.message.caption = caption;
+  return update;
+}
+
+test("voice in selected chat becomes a request without a prompt button", async () => {
+  const { bot, oc, tg } = setup();
+  oc.modelList[0].audio = true;
+  bot.activeSessionID = "ses_1";
+  await bot.handleUpdate(ownerRecording());
+  assert.equal(oc.promptCalls.length, 1);
+  assert.match(oc.promptCalls[0].text, /голосовой запрос/);
+  assert.equal(oc.promptCalls[0].files[0].kind, "audio");
+  assert.match(oc.promptCalls[0].files[0].uri, /^data:audio\/ogg;base64,/);
+  assert.deepEqual(tg.getFileCalls, ["recording"]);
+});
+
+test("voice requires an unlocked owner and a destination", async () => {
+  const { bot, auth, tg, oc } = setup({ pin: "1234" });
+  await bot.handleUpdate(ownerRecording());
+  auth.unlock("1234");
+  await bot.handleUpdate(ownerRecording());
+
+  assert.equal(tg.getFileCalls.length, 0);
+  assert.equal(oc.promptCalls.length, 0);
+});
+
+test("audio caption and document recordings reach a new and a continued chat", async () => {
+  const { bot, oc } = setup({ language: "en" });
+  oc.modelList[0].audio = true;
+  await bot.handleUpdate(ownerCallback("new:p1"));
+  await bot.handleUpdate(ownerCallback("newtitle:p1"));
+  await bot.handleUpdate(ownerMessage("Recorded task"));
+  await bot.handleUpdate(ownerRecording("audio", "Transcribe only"));
+  assert.equal(oc.created[0].title, "Recorded task");
+  assert.equal(oc.promptCalls[0].text, "Transcribe only");
+  assert.match(oc.promptCalls[0].files[0].uri, /^data:audio\/mpeg;base64,/);
+  await bot.handleUpdate(ownerCallback("cont:ses_1"));
+  await bot.handleUpdate(ownerDocument("memo.m4a", "application/octet-stream", 44));
+  assert.match(oc.promptCalls[1].files[0].uri, /^data:audio\/mp4;base64,/);
+});
+
+test("reply /queue adds the owner's original recording to the active chat", async () => {
+  const { bot, oc } = setup();
+  bot.activeSessionID = "ses_1";
+  oc.modelList[0].audio = true;
+  oc.sessionsMap.get("ses_1").savedModel = oc.modelList[0];
+  const queued = [];
+  oc.queue = async (...args) => queued.push(args);
+  const update = ownerMessage("/queue");
+  update.message.reply_to_message = ownerRecording().message;
+  await bot.handleUpdate(update);
+  assert.equal(queued[0][0], "ses_1");
+  assert.equal(queued[0][2][0].kind, "audio");
+  assert.equal(oc.promptCalls.length, 0);
+});
+
+test("Sol receives a document and the transcript, including when queued", async () => {
+  const { bot, oc } = setup();
+  bot.activeSessionID = "ses_1";
+  bot.transcribe = async bytes => {
+    assert.equal(bytes.toString(), "test");
+    return "Проверь код";
+  };
+  await bot.handleUpdate(ownerRecording());
+  const file = oc.promptCalls[0].files[0];
+  assert.equal(file.kind, "file");
+  assert.equal(file.transcript, "Проверь код");
+  assert.match(file.uri, /^data:audio\/ogg;base64,/);
+  const queued = [];
+  oc.queue = async (...args) => queued.push(args);
+  const update = ownerMessage("/queue");
+  update.message.reply_to_message = ownerRecording().message;
+  await bot.handleUpdate(update);
+  assert.deepEqual(queued[0][2], [file]);
+});
+
+test("no task starts when transcription fails or voice is too long", async () => {
+  const { bot, tg, oc } = setup();
+  bot.activeSessionID = "ses_1";
+  bot.transcribe = async () => { throw new Error("empty"); };
+  await bot.handleUpdate(ownerRecording());
+  assert.match(tg.messages.at(-1).text, /Не удалось распознать/);
+  const update = ownerRecording();
+  update.message.voice.duration = 601;
+  await bot.handleUpdate(update);
+  assert.match(tg.messages.at(-1).text, /10 минут/);
+  assert.equal(tg.getFileCalls.length, 1);
+  assert.equal(oc.promptCalls.length, 0);
+});
+
+test("Desktop lock offers to queue a transcribed voice once in the original chat", async () => {
+  const { bot, oc, tg } = setup();
+  bot.activeSessionID = "ses_1";
+  bot.transcribe = async () => "Голосовое задание";
+  oc.activeMap = { ses_1: { type: "running" } };
+  oc.prompt = async () => { throw Object.assign(new Error("locked"), { code: "WRITER_LOCKED" }); };
+  const queued = [];
+  oc.queue = async (...args) => queued.push(args);
+  await bot.handleUpdate(ownerRecording());
+  const offer = tg.messages.at(-1);
+  assert.match(offer.text, /право записи/);
+  assert.equal(queued.length, 0);
+  const update = ownerCallback(offer.options.keyboard.inline_keyboard[0][0].callback_data);
+  update.callback_query.message.message_id = offer.message_id;
+  bot.activeSessionID = "other_session";
+  await bot.handleUpdate(update);
+  await bot.handleUpdate(update);
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0][0], "ses_1");
+  assert.equal(queued[0][2][0].transcript, "Голосовое задание");
+  assert.equal(tg.getFileCalls.length, 1);
 });
