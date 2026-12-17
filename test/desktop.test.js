@@ -14,6 +14,7 @@ import { AuthGate } from "../lib/config.js";
 import { Bot } from "../lib/bot.js";
 import { CodexClient } from "../lib/codex.js";
 import { routeRequest, permissionEndpoint } from "../lib/answer-routing.js";
+import { permissionPreview } from "../lib/permission-preview.js";
 
 async function setup(t) {
   const home = mkdtempSync(path.join(os.tmpdir(), "ctb-desktop-"));
@@ -180,17 +181,23 @@ test("missing description shows the command and enables an explicit decision", a
   assert.deepEqual(await result, { behavior: "deny" });
 });
 
-test("long patch is delivered in full, with buttons only on the last chunk", async t => {
+test("permission previews collapse whitespace and respect the 100 character limit", () => {
+  const description = "🚀".repeat(100);
+  assert.equal(permissionPreview({ description, command: "hidden" }), description);
+  assert.equal(permissionPreview({ description: description + "!" }), "🚀".repeat(99) + "…");
+  assert.equal(permissionPreview({ text: "   a\n\n\tb " }), "a b");
+});
+
+test("long patch produces one short Telegram card with decision buttons", async t => {
   const { bot, messages, click } = await setup(t);
   const patch = "*** Begin Patch\n+" + "a".repeat(7300) + "\n*** End Patch";
   const result = bot.desktop.handle({ kind: "permission", session: "abc", tool: "apply_patch",
     input: { command: patch } }, new AbortController().signal);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(messages.length, 3);
-  assert.ok(messages.map(m => m.text).join("").endsWith(patch));
-  assert.equal(messages[0].options.keyboard, undefined);
-  assert.equal(messages[1].options.keyboard, undefined);
-  await click(messages[2], 1);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].text.split("\n")[1], patch.replace(/\s+/g, " ").slice(0, 99) + "…");
+  assert.equal(messages[0].options.keyboard.inline_keyboard[0].length, 2);
+  await click(messages[0], 1);
   assert.deepEqual(await result, { behavior: "deny" });
 });
 
@@ -265,6 +272,17 @@ test("installed chat permission form and Telegram settle one hook, scoped to the
   send({ id: thirdForm.id, result: { action: "accept", content: { answer: "allow" } } });
   assert.deepEqual(await third, {});
   assert.equal(bot.desktop.pending.size, 0);
+  const patch = "*** Begin Patch\n" + "+ строка\n".repeat(900) + "*** End Patch";
+  const fourth = start({ tool_name: "apply_patch", tool_input: { patch } });
+  const fourthForm = await next();
+  const preview = fourthForm.params.message.split("\n\n")[1];
+  assert.equal(preview, patch.replace(/\s+/g, " ").slice(0, 99).trimEnd() + "…");
+  assert.match(preview, /^\*\*\* Begin Patch .*…$/);
+  assert.equal((await message(3)).text.split("\n")[1], preview);
+  assert.equal(fourthForm.params.requestedSchema.properties.decision.enum.length, 2);
+  await click(await message(3), 1);
+  assert.equal((await fourth).hookSpecificOutput.decision.behavior, "deny");
+  assert.equal((await next()).params.requestId, fourthForm.id);
 });
 
 test("installed hook authorizes only the owner and supports deny and Desktop fallback", async t => {
