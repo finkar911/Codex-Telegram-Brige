@@ -386,18 +386,14 @@ test("session card formats only the last block", () => {
     project: "Demo",
     session,
     lastText: "**Done** with `code`",
-    dailyCost: 0.0034,
-    dailyTokens: { input: 1000, output: 200 },
     lang: "en",
     format: "html",
   });
-  assert.match(html, /ID: ses_1/);
+  assert.doesNotMatch(html, /ID:|ses_1|Cost:|Today:|Tokens:/);
   assert.doesNotMatch(html, /<i>ses/);
   assert.match(html, /<b>Done<\/b>/);
   assert.match(html, /<code>code<\/code>/);
-  assert.match(html, /Cost: \$0\.0123/);
-  assert.match(html, /Today: \$0\.0034 · Tokens: 1\.2k/);
-  assert.doesNotMatch(html, /\(today:/);
+  assert.match(html, /Model: /);
 
   const code = sessionCard({
     project: "Demo",
@@ -407,10 +403,11 @@ test("session card formats only the last block", () => {
     format: "code",
   });
   assert.match(code, /^<pre><code class="language-markdown">/);
+  assert.doesNotMatch(code, /ID:|ses_1|Cost:|Today:|Tokens:/);
   assert.match(code, /Last:\n\*\*Done\*\*/);
 });
 
-test("session card shows today's tokens when cost is zero", () => {
+test("session card hides ID and usage even when cost is zero", () => {
   const text = sessionCard({
     project: "Demo",
     session: {
@@ -420,13 +417,11 @@ test("session card shows today's tokens when cost is zero", () => {
       tokens: { input: 1000, output: 200 },
       time: { updated: 1 },
     },
-    dailyCost: 0,
-    dailyTokens: { input: 1000, output: 200 },
     lang: "ru",
     format: "plain",
   });
-  assert.match(text, /Стоимость: \$0\.0000 · Токены: 1\.2k/);
-  assert.match(text, /Сегодня: \$0\.0000 · Токены: 1\.2k/);
+  assert.match(text, /Free model/);
+  assert.doesNotMatch(text, /ID:|ses_free|Стоимость:|Токены:|Сегодня:/);
 });
 
 test("question notification formats dynamic text and footer", () => {

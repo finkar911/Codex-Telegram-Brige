@@ -4,7 +4,7 @@ import io
 import os
 import sys
 
-root = Path(__file__).resolve().parents[1] / ".voice"
+root = Path(os.environ.get("CTB_VOICE_DIR") or Path(__file__).resolve().parents[1] / ".voice")
 sys.path.insert(0, str(root / "python"))
 os.environ["HF_HUB_OFFLINE"] = "1"
 

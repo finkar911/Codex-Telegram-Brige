@@ -1,5 +1,7 @@
 import { AppServer } from "../lib/rpc.js";
-const rpc = new AppServer();
+import { loadConfig, loadState } from "../lib/config.js";
+const config = loadConfig();
+const rpc = new AppServer(config);
 try {
   const { data: [entry] } = await rpc.call("hooks/list", { cwds: [process.cwd()] });
   const hook = entry.hooks.find(h => h.command?.includes("telegram-bridge/permission.mjs"));
@@ -7,19 +9,19 @@ try {
     "timeout:", hook?.timeoutSec, "errors:", entry.errors.length);
   const { data } = await rpc.call("mcpServerStatus/list", { serverName: "telegram_bridge" });
   const found = data.some(s => s.tools?.ask_telegram);
+  const connect = data.some(s => s.tools?.connect_desktop);
+  console.log("MCP connect_desktop:", connect ? "OK" : "MISSING");
   console.log("MCP ask_telegram:", found ? "OK" : "MISSING");
-  if (!found || !hook || entry.errors.length) process.exitCode = 1;
+  if (!found || !connect || !hook || entry.errors.length) process.exitCode = 1;
 } finally {
   rpc.close();
 }
 
 if (process.argv.includes("--live")) {
   const { credentials } = await import("../desktop/ipc.mjs");
-  const { loadConfig, loadState } = await import("../lib/config.js");
   const { TelegramClient } = await import("../lib/telegram.js");
   const net = await import("node:net");
   const channel = credentials();
-  const config = loadConfig();
   const state = loadState(config.stateFile);
   for (const type of ["questions", "permissions"]) {
     console.log(type, state.notifications?.[type] === false ? "OFF" : "ON");

@@ -591,10 +591,12 @@ test("session card formats the last block without attaching a file", async () =>
   const message = tg.messages.at(-1);
   assert.equal(message.options.parseMode, "HTML");
   assert.match(message.text, /<b>Done<\/b> last/);
-  assert.match(message.text, /Cost: \$0\.0456/);
-  assert.match(message.text, /Tokens: 2\.4k/);
-  assert.match(message.text, /Today: \$0\.0034 · Tokens: 1\.2k/);
-  assert.doesNotMatch(message.text, /\(today:/);
+  assert.doesNotMatch(message.text, /ID:|ses_1|Cost:|Tokens:|Today:/);
+  assert.ok(
+    message.options.keyboard.inline_keyboard
+      .flat()
+      .some((button) => button.callback_data === "cont:ses_1"),
+  );
   assert.equal(tg.documents.length, 0);
 });
 
@@ -732,6 +734,16 @@ test("settings switch response format and full result attachment", async () => {
     .map((button) => button.callback_data);
   assert.ok(data.includes("format"));
   assert.ok(data.includes("attach"));
+  assert.ok(data.includes("channels"));
+  assert.equal(bot.desktop.mode, "both");
+  await bot.handleUpdate(ownerCallback("channels:desktop"));
+  assert.equal(state.answerMode, "desktop");
+  assert.ok(tg.editTexts.at(-1).options.keyboard.inline_keyboard.flat()
+    .some(b => b.callback_data === "channels:desktop" && b.text.startsWith("✅")));
+  await bot.handleUpdate(ownerCallback("channels:invalid"));
+  assert.equal(state.answerMode, "desktop");
+  await bot.handleUpdate(ownerCallback("channels:both"));
+  assert.equal(state.answerMode, "both");
 
   await bot.handleUpdate(ownerCallback("fmt:code", "fmt-1"));
   assert.equal(bot.responseFormat, "code");
@@ -1816,4 +1828,74 @@ test("Desktop lock offers to queue a transcribed voice once in the original chat
   assert.equal(queued[0][0], "ses_1");
   assert.equal(queued[0][2][0].transcript, "Голосовое задание");
   assert.equal(tg.getFileCalls.length, 1);
+});
+
+test("mute is independent of favorites, survives restart and has scoped pages", async () => {
+  const { bot, tg, state, oc, auth, log } = setup();
+  const buttons = () => tg.messages.at(-1).options.keyboard.inline_keyboard.flat();
+  const button = data => buttons().find(b => b.callback_data === data);
+  await bot.handleUpdate(ownerCallback("fav:ses_1"));
+  assert.match(button("mute:ses_1").text, /Отключить уведомления/);
+  await bot.handleUpdate(ownerCallback("mute:ses_1"));
+  await bot.handleUpdate(ownerCallback("mute:ses_1", "stale"));
+  assert.deepEqual(state.mutedSessions, ["ses_1"]);
+  assert.deepEqual(state.favoriteSessions, ["ses_1"]);
+  assert.match(button("unmute:ses_1").text, /Включить уведомления/);
+
+  const restarted = new Bot({ tg, oc, auth, log, config: bot.config, state: structuredClone(state) });
+  await restarted.handleUpdate(ownerCallback("sessions"));
+  assert.match(button("ses:ses_1").text, /🔕 ⭐/);
+  assert.match(button("mutes:0").text, /Без уведомлений/);
+  await restarted.handleUpdate(ownerCallback("mutes:0"));
+  assert.match(tg.messages.at(-1).text, /Сессии без уведомлений/);
+  assert.ok(button("alls:0") && button("favs:0"));
+  for (let i = 0; i < 10; i++) {
+    const id = "extra_" + i;
+    oc.sessionsMap.set(id, { ...oc.sessionsMap.get("ses_1"), id, title: id });
+    restarted.mutedSessions.add(id);
+  }
+  await restarted.handleUpdate(ownerCallback("favp:p1:0"));
+  assert.ok(button("mutep:p1:0"));
+  await restarted.handleUpdate(ownerCallback("mutep:p1:0"));
+  assert.ok(button("mutep:p1:1"));
+  await restarted.handleUpdate(ownerCallback("mutep:p1:1"));
+  assert.ok(button("mutep:p1:0") && button("allp:p1:0") && button("favp:p1:0"));
+  await bot.handleUpdate(ownerCallback("unmute:ses_1"));
+  assert.deepEqual(state.mutedSessions, []);
+  assert.deepEqual(state.favoriteSessions, ["ses_1"]);
+});
+
+test("muted sessions suppress background activity, including files, but still answer Telegram turns", async () => {
+  const { bot, tg, oc } = setup();
+  bot.mutedSessions.add("ses_1");
+  bot.attachFullResult = "always";
+  oc.messagesBySession.set("ses_1", [{ type: "assistant", text: "Direct reply" }]);
+  oc.isTelegramTurn = async (session, turn) => session === "ses_1" && turn === "mine";
+  const event = (type, turnId) => bot.handleEvent({
+    type: "session.execution." + type, data: { sessionID: "ses_1", turnId },
+  });
+  for (const type of ["started", "succeeded", "failed", "interrupted"]) await event(type, "desktop");
+  await bot.handleEvent({ type: "form.created", data: { form: {
+    id: "f", sessionID: "ses_1", fields: [{ key: "a", title: "Test" }],
+  } } });
+  await bot.handleEvent({ type: "permission.asked", data: { id: "p", sessionID: "ses_1" } });
+  await event("started", "mine");
+  assert.equal(tg.messages.length, 0);
+  assert.equal(tg.documents.length, 0);
+  await event("succeeded", "mine");
+  assert.equal(tg.messages.length, 1);
+  assert.match(tg.messages[0].text, /Direct reply/);
+  assert.equal(tg.documents.length, 1);
+  bot.mutedSessions.delete("ses_1");
+  bot.startTimes.clear();
+  await event("started", "desktop");
+  assert.equal(tg.messages.length, 2);
+});
+
+test("muted sessions outside the 100 most recent are restored only to their own project", async () => {
+  const { bot, oc } = setup();
+  bot.mutedSessions.add("ses_1");
+  oc.sessions = async () => [];
+  assert.equal((await bot.loadSessionList({ projectID: "p1" }))[0].id, "ses_1");
+  assert.deepEqual(await bot.loadSessionList({ projectID: "p2" }), []);
 });

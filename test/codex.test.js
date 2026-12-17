@@ -178,3 +178,29 @@ test("Desktop detects appended turns with frozen timestamps and periodically rec
   await client.events;
   assert.deepEqual(events.filter(e => e.type === "session.execution.succeeded").map(e => e.data.turnId), ["b", "c"]);
 });
+
+test("only exact direct and queued Telegram turns qualify as replies", async () => {
+  let queued;
+  const { client } = setup(async (method, p) => {
+    if (method === "thread/start") return { thread: { id: "chat", cwd: "C:/demo" } };
+    if (method === "turn/start") return { turn: { id: "direct", status: "inProgress" } };
+    if (method === "thread/queue/add") {
+      queued = p.clientUserMessageId;
+      return { queuedSubmission: { clientUserMessageId: queued } };
+    }
+    if (method === "thread/turns/list") return { data: [
+      { id: "desktop", items: [{ type: "userMessage", clientId: "another" }] },
+      { id: "later", items: [{ type: "userMessage", clientId: queued }] },
+    ] };
+    return {};
+  });
+  await client.createSession({ directory: "C:/demo" });
+  await client.prompt("chat", "test");
+  assert.equal(await client.isTelegramTurn("chat", "direct"), true);
+  await client.queue("chat", "test");
+  assert.equal(await client.isTelegramTurn("chat", "desktop"), false);
+  assert.equal(await client.isTelegramTurn("other", "later"), false);
+  assert.equal(await client.isTelegramTurn("chat", "later"), true);
+  assert.equal(await client.isTelegramTurn("chat", "later"), true);
+  assert.equal(await client.isTelegramTurn("chat", "desktop"), false);
+});

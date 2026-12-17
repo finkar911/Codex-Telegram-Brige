@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -9,6 +9,36 @@ export function credentials(dir = path.join(process.env.CODEX_HOME || path.join(
   if (key.length !== 32) throw new Error("Invalid Desktop bridge key");
   const name = "codex-telegram-" + createHash("sha256").update(key).digest("hex").slice(0, 32);
   return { key, address: process.platform === "win32" ? "\\\\.\\pipe\\" + name : path.join(dir, name + ".sock") };
+}
+
+// The heading is shared by the Desktop form and its authenticated IPC request.
+// Bind it to this question, not just its wording or the selected conversation.
+function questionTag(request, key, nonce) {
+  const data = JSON.stringify([request.session, request.question, request.options, request.context || "", nonce]);
+  const mac = createHmac("sha256", key).update("question-form-v1:" + data).digest("hex").slice(0, 20);
+  return "TQ-" + nonce + mac;
+}
+
+export function questionHeading(request, key) {
+  const tag = questionTag(request, key, randomBytes(10).toString("hex"));
+  return ["Вопрос Codex · " + tag, request.context].filter(Boolean).join("\n");
+}
+
+export function readQuestionHeading(request, key) {
+  const match = /^Вопрос Codex · (TQ-([0-9a-f]{20})[0-9a-f]{20})(?:\n([\s\S]*))?$/.exec(request.context || "");
+  if (!match) return null;
+  const context = match[3] || "";
+  if (questionTag({ ...request, context }, key, match[2]) !== match[1]) return null;
+  return { context, marker: match[1] };
+}
+
+// Separate from the bot socket. A form belongs to exactly one Codex thread.
+export function approvalChannel(channel, session) {
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(session)) return null;
+  const key = createHmac("sha256", channel.key).update("desktop-approval:" + session).digest();
+  const name = "ctb-review-" + createHash("sha256").update(key).digest("hex").slice(0, 32);
+  return { key, address: process.platform === "win32" ? "\\\\.\\pipe\\" + name
+    : path.join(path.dirname(channel.address), name + ".sock") };
 }
 
 // One authenticated request and response per connection. Bind the response to

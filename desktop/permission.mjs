@@ -6,7 +6,7 @@ async function decide() {
   process.stdin.setEncoding("utf8");
   for await (const chunk of process.stdin) {
     raw += chunk;
-    if (raw.length > 32000) return {};
+    if (raw.length > 1000000) return {};
   }
   const input = JSON.parse(raw);
   if (input.hook_event_name !== "PermissionRequest" || !input.session_id ||
@@ -15,9 +15,11 @@ async function decide() {
     kind: "permission", session: input.session_id, cwd: input.cwd,
     tool: input.tool_name, input: input.tool_input,
   };
-  // Never authorize a truncated command or send obvious credentials to Telegram.
+  // No actionable request can be sent safely. Leave the decision to Codex.
   const text = JSON.stringify(request);
-  if (text.length > 3200 || /password|secret|api[_-]?key|authorization|bearer |token|private key|\.env\b/i.test(text)) return {};
+  if (Buffer.byteLength(text) > 45000 || /password|secret|api[_-]?key|authorization|bearer |token|private key|\.env\b/i.test(text)) {
+    return {};
+  }
   const result = await exchange(request, credentials(import.meta.dirname));
   if (!["allow", "deny"].includes(result?.behavior)) return {};
   return { hookSpecificOutput: {

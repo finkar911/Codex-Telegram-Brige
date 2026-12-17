@@ -8,10 +8,14 @@ import {
   validateForRun,
 } from "./lib/config.js";
 import { credentials, listen } from "./desktop/ipc.mjs";
+import { watchReviews } from "./lib/desktop-reviews.js";
+import { routeRequest } from "./lib/answer-routing.js";
+import { closedCardQueue } from "./lib/closed-card.js";
 import { CodexClient } from "./lib/codex.js";
 import { TelegramClient } from "./lib/telegram.js";
 import { Bot } from "./lib/bot.js";
 import { dedupeProjects, redact } from "./lib/ui.js";
+import { existsSync } from "node:fs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -171,6 +175,9 @@ CODEX_BIN, CODEX_PROXY, CODEX_WATCH.`);
     unlockMs: config.unlockMs,
   });
   const bot = new Bot({ tg, oc, auth, config, state, log });
+  oc.onWindowOrder = (session, signal) => bot.desktop.handle({
+    kind: "computer", session, message: "Allow ChatGPT to use windoworder?",
+  }, signal);
 
   let me;
   try {
@@ -194,8 +201,14 @@ CODEX_BIN, CODEX_PROXY, CODEX_WATCH.`);
 
   const controller = new AbortController();
   try {
-    await listen(credentials(), (request, signal) => bot.desktop.handle(request, signal), controller.signal);
+    const channel = credentials();
+    bot.desktop.questionKey = channel.key;
+    await listen(channel, (request, signal) => routeRequest(bot.desktop, request, signal), controller.signal);
+    if (process.platform === "win32") bot.desktop.queueClosedCard = closedCardQueue({
+      file: config.stateFile + ".closed-cards.json", key: channel.key, signal: controller.signal, log,
+    });
     log.info("Desktop IPC ready");
+    watchReviews(bot, controller.signal, log);
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
     log.warn("Desktop integration is not installed");
@@ -210,6 +223,13 @@ CODEX_BIN, CODEX_PROXY, CODEX_WATCH.`);
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
+  if (process.env.CTB_STOP_FILE) {
+    const timer = setInterval(() => {
+      if (existsSync(process.env.CTB_STOP_FILE)) shutdown();
+    }, 500);
+    timer.unref();
+    controller.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
+  }
 
   const handledEvents = new Set([
     "session.execution.started",
